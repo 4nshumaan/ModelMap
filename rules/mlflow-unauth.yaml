@@ -1,0 +1,19 @@
+id: mlflow-unauth
+service: mlflow
+severity: high
+atlas: AML.T0007
+probe:
+  type: http
+  method: GET
+  path: /api/2.0/mlflow/experiments/search
+matchers:
+  - status: 200
+  - body-json:
+      path: "$.experiments"
+      exists: true
+extractors:
+  - version:
+      header: Server
+      regex: "mlflow/([0-9.]+)"
+evidence: MLflow tracking API accepted an unauthenticated request.
+remediation: Require authentication and network-level access controls for the MLflow tracking server.

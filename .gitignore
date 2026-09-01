@@ -1,0 +1,4 @@
+modelmap
+.DS_Store
+.env
+*.log
