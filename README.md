@@ -106,6 +106,19 @@ MODELMAP_LAB=<ip> go test ./cmd/modelmap/detection/ -run TestLiveLab -v
 MODELMAP_LAB=<ip> go test ./cmd/modelmap/detection/ -run TestLiveEnumerate -v
 ```
 
+## Contributing
+
+Issues and pull requests are welcome — please read
+[CONTRIBUTING.md](CONTRIBUTING.md) first. Open a bug report or feature request
+from the [Issues](../../issues/new/choose) page (the templates there walk you
+through what to include). ModelMap is a security tool: **only scan systems you
+own or are authorized to assess**, and never put real target data or secrets in
+an issue.
+
+## License
+
+[MIT](LICENSE) © 2026 Anshumaan Mishra.
+
 ## Layout
 
 ```

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contribution guidelines
+    url: https://github.com/4nshumaan/ModelMap/blob/main/CONTRIBUTING.md
+    about: Please read how to report bugs and contribute before opening an issue.
