@@ -1,0 +1,234 @@
+# AI lab (lite): AI/ML services with synthetic data to enumerate.
+# Start with ./setup.sh. The default set (TorchServe, Ray, Milvus and the
+# original eight) uses about 4 GB of RAM. Triton is extra and opt-in:
+#   COMPOSE_PROFILES=heavy docker compose up -d   (needs ~15 GB disk + more RAM)
+name: ai-lab-lite
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "2" }
+
+services:
+
+  ollama:                                  # LLM server (tiny models)
+    <<: *service
+    image: ${OLLAMA_IMAGE}
+    mem_limit: 2g
+    environment:
+      OLLAMA_KEEP_ALIVE: "2m"              # unload idle models quickly to save RAM
+    volumes:
+      - ollama-data:/root/.ollama
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${OLLAMA_PORT:-11434}:11434"
+
+  qdrant:                                  # vector database
+    <<: *service
+    image: ${QDRANT_IMAGE}
+    mem_limit: 512m
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${QDRANT_PORT:-6333}:6333"           # HTTP
+      - "${BIND_IP:-127.0.0.1}:${QDRANT_GRPC_PORT:-6334}:6334"      # gRPC
+
+  chroma:                                  # vector database
+    <<: *service
+    image: ${CHROMA_IMAGE}
+    mem_limit: 512m
+    volumes:
+      - chroma-data:/data
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${CHROMA_PORT:-8000}:8000"
+
+  weaviate:                                # vector database (REST, GraphQL, gRPC)
+    <<: *service
+    image: ${WEAVIATE_IMAGE}
+    mem_limit: 512m
+    command: ["--host", "0.0.0.0", "--port", "8080", "--scheme", "http"]
+    environment:
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
+      PERSISTENCE_DATA_PATH: /var/lib/weaviate
+      DEFAULT_VECTORIZER_MODULE: none
+      CLUSTER_HOSTNAME: node1
+      QUERY_DEFAULTS_LIMIT: "25"
+      DISABLE_TELEMETRY: "true"
+    volumes:
+      - weaviate-data:/var/lib/weaviate
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${WEAVIATE_PORT:-8080}:8080"
+      - "${BIND_IP:-127.0.0.1}:${WEAVIATE_GRPC_PORT:-50051}:50051"
+
+  mlflow:                                  # experiment tracking + model registry
+    <<: *service
+    image: ${MLFLOW_IMAGE}
+    mem_limit: 1g
+    environment:
+      MLFLOW_ALLOWED_HOSTS: ${MLFLOW_ALLOWED_HOSTS:-mlflow,mlflow:*,localhost,localhost:*,127.0.0.1,127.0.0.1:*}
+      # MLflow 3.x also starts a background job runner (8 worker processes, ~2 GB).
+      # The lab doesn't use it, and if it's killed for memory MLflow stops too.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+    command:
+      - sh
+      - -c
+      - >-
+        exec mlflow server --host 0.0.0.0 --port 5000 --workers 1
+        --backend-store-uri sqlite:////mlflow/mlflow.db
+        --artifacts-destination /mlflow/artifacts
+        --allowed-hosts "$$MLFLOW_ALLOWED_HOSTS"
+    volumes:
+      - mlflow-data:/mlflow
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${MLFLOW_PORT:-5000}:5000"
+
+  minio:                                   # S3-compatible object storage
+    <<: *service
+    image: ${MINIO_IMAGE}
+    mem_limit: 512m
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD}
+    volumes:
+      - minio-data:/data
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${MINIO_PORT:-9000}:9000"            # S3 API
+      - "${BIND_IP:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"    # web console
+
+  jupyter:                                 # notebook server
+    <<: *service
+    image: ${JUPYTER_IMAGE}
+    mem_limit: 768m
+    command: ["start-notebook.py", "--IdentityProvider.token=${JUPYTER_TOKEN}"]
+    volumes:
+      - jupyter-data:/home/jovyan/work
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${JUPYTER_PORT:-8888}:8888"
+
+  tfserving:                               # TensorFlow model server
+    <<: *service
+    image: ${TFSERVING_IMAGE}
+    platform: linux/amd64                  # no official ARM build
+    mem_limit: 512m
+    environment:
+      MODEL_NAME: half_plus_two
+    volumes:
+      - ./models/half_plus_two:/models/half_plus_two:ro
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${TFSERVING_GRPC_PORT:-8500}:8500"   # gRPC
+      - "${BIND_IP:-127.0.0.1}:${TFSERVING_REST_PORT:-8501}:8501"   # REST
+
+  torchserve:                              # PyTorch model server (no model loaded; management API left open)
+    <<: *service
+    image: ${TORCHSERVE_IMAGE}
+    mem_limit: 1g
+    # TorchServe binds 127.0.0.1 by default, so a config file points it at
+    # 0.0.0.0 and turns off token auth (lab only). --foreground keeps the
+    # container alive; the model store starts empty.
+    command: >-
+      torchserve --start --foreground --ncs
+      --ts-config /home/model-server/config.properties
+      --model-store /home/model-server/model-store
+    volumes:
+      - ./torchserve/config.properties:/home/model-server/config.properties:ro
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${TORCHSERVE_INFER_PORT:-8180}:8080"    # inference
+      - "${BIND_IP:-127.0.0.1}:${TORCHSERVE_MGMT_PORT:-8081}:8081"     # management (register models)
+      - "${BIND_IP:-127.0.0.1}:${TORCHSERVE_METRICS_PORT:-8082}:8082"  # Prometheus metrics
+
+  ray:                                     # Ray head node: dashboard + Jobs API, no auth
+    <<: *service
+    # Pinned default: Ray's :latest enables token auth and crash-loops without
+    # a token. 2.9.3 is the classic open, no-auth posture (ShadowRay / CVE-2023-48022).
+    image: ${RAY_IMAGE:-rayproject/ray:2.9.3}
+    mem_limit: 2g
+    shm_size: 512m
+    command: ["ray", "start", "--head", "--dashboard-host=0.0.0.0", "--disable-usage-stats", "--block"]
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${RAY_DASHBOARD_PORT:-8265}:8265"       # dashboard + /api/jobs/
+
+  milvus-etcd:                             # Milvus dependency (internal only, not published)
+    <<: *service
+    image: ${MILVUS_ETCD_IMAGE}
+    mem_limit: 512m
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    command: ["etcd", "-advertise-client-urls=http://milvus-etcd:2379", "-listen-client-urls=http://0.0.0.0:2379", "--data-dir=/etcd"]
+    volumes:
+      - milvus-etcd-data:/etcd
+
+  milvus-minio:                            # Milvus object store (internal only; separate from the lab's own minio)
+    <<: *service
+    image: ${MINIO_IMAGE}
+    mem_limit: 512m
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: ["server", "/minio_data"]
+    volumes:
+      - milvus-minio-data:/minio_data
+
+  milvus:                                  # vector database (gRPC 19530, no auth). Starts empty.
+    <<: *service
+    image: ${MILVUS_IMAGE}
+    mem_limit: 2g
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: milvus-etcd:2379
+      MINIO_ADDRESS: milvus-minio:9000
+    volumes:
+      - milvus-data:/var/lib/milvus
+    depends_on:
+      - milvus-etcd
+      - milvus-minio
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${MILVUS_PORT:-19530}:19530"            # gRPC API
+      - "${BIND_IP:-127.0.0.1}:${MILVUS_METRICS_PORT:-9091}:9091"      # metrics / health (/healthz)
+
+  triton:                                  # NVIDIA Triton (opt-in: ~15 GB image). COMPOSE_PROFILES=heavy
+    <<: *service
+    image: ${TRITON_IMAGE}
+    profiles: ["heavy"]
+    mem_limit: 4g
+    # Empty model repository in explicit control mode: server comes up and
+    # answers /v2* even with no models. Load models via the control API.
+    command: ["tritonserver", "--model-repository=/models", "--model-control-mode=explicit", "--exit-on-error=false"]
+    volumes:
+      - triton-models:/models
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${TRITON_HTTP_PORT:-8003}:8000"         # HTTP/REST
+      - "${BIND_IP:-127.0.0.1}:${TRITON_GRPC_PORT:-8001}:8001"         # gRPC
+      - "${BIND_IP:-127.0.0.1}:${TRITON_METRICS_PORT:-8002}:8002"      # Prometheus metrics
+
+  seed:                                    # one-off: loads the synthetic data
+    build:
+      context: ./seed
+      args:
+        MLFLOW_IMAGE: ${MLFLOW_IMAGE}
+    image: ai-lab-lite/seed:local
+    profiles: ["seed"]
+    restart: "no"
+    environment:
+      MINIO_USER: ${MINIO_USER}
+      MINIO_PASSWORD: ${MINIO_PASSWORD}
+      JUPYTER_TOKEN: ${JUPYTER_TOKEN}
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+
+volumes:
+  ollama-data:
+  qdrant-data:
+  chroma-data:
+  weaviate-data:
+  mlflow-data:
+  minio-data:
+  jupyter-data:
+  milvus-data:
+  milvus-etcd-data:
+  milvus-minio-data:
+  triton-models:

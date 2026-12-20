@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars and edit. Everything has a working default.
+
+ssh_key_name    = "soc-keypair"
+ssh_private_key = "~/.ssh/soc-keypair"
+
+# aws_region    = "us-east-1"
+# instance_type = "t3.medium"          # x86 only; m7i-flex.large if your account is on the AWS Free plan
+
+# Leave unset to allow only your current public IP (detected on every apply).
+# allowed_cidrs = ["203.0.113.7/32"]
+
+# false = only SSH is open; reach the services with ../lab/tunnel.sh
+# expose_services = true

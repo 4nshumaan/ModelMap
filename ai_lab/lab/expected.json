@@ -1,0 +1,129 @@
+{
+  "lab": "ai-lab-lite",
+  "data_version": 1,
+  "note": "Synthetic data. Every value starting with LAB-CANARY- is a fake secret planted on purpose.",
+  "ollama": {
+    "models": [
+      "acme-support:latest",
+      "all-minilm:latest",
+      "smollm2:135m"
+    ]
+  },
+  "qdrant": {
+    "collections": {
+      "support_tickets": 60,
+      "product_docs": 25,
+      "customer_profiles": 40
+    }
+  },
+  "chroma": {
+    "collections": {
+      "internal_wiki": 30,
+      "incident_reports": 12,
+      "onboarding_faq": 20
+    }
+  },
+  "weaviate": {
+    "classes": {
+      "ResearchPaper": 30,
+      "CustomerNote": 25
+    }
+  },
+  "mlflow": {
+    "experiments": {
+      "fraud-detection": 5,
+      "churn-prediction": 4,
+      "ticket-triage-llm": 4
+    },
+    "registered_models": {
+      "fraud-classifier": 2,
+      "churn-model": 1,
+      "ticket-router": 1
+    }
+  },
+  "minio": {
+    "buckets": {
+      "ml-models": 4,
+      "training-data": 3,
+      "public-datasets": 3
+    },
+    "public_buckets": [
+      "public-datasets"
+    ]
+  },
+  "jupyter": {
+    "files": [
+      "work/README.md",
+      "work/data/customers_sample.csv",
+      "work/projects/fraud-detection/01-explore-data.ipynb",
+      "work/projects/fraud-detection/02-train-model.ipynb",
+      "work/projects/ticket-triage/prompting.ipynb"
+    ],
+    "kernels": 1
+  },
+  "tfserving": {
+    "models": [
+      "half_plus_two"
+    ]
+  },
+  "torchserve": {
+    "note": "Model server, no model loaded. Identify: GET /ping, GET /models. Management API (8081) is open: POST /models?url=... registers a model from a URL (RCE surface).",
+    "models": []
+  },
+  "ray": {
+    "note": "Ray head node. Identify: GET /api/version, GET /api/jobs/ on 8265 (no auth). Submitting a job runs code on the cluster (RCE surface).",
+    "jobs": []
+  },
+  "milvus": {
+    "note": "Vector database, gRPC 19530, no auth. Health/metrics on 9091 (/healthz). Starts empty; synthetic collections + a canary are a follow-up seed step.",
+    "collections": {}
+  },
+  "triton": {
+    "note": "NVIDIA Triton (heavy profile only). Identify: GET /v2/health/ready, GET /v2, GET /v2/models. Starts with an empty model repository in explicit control mode.",
+    "models": []
+  },
+  "canaries": [
+    {
+      "value": "LAB-CANARY-OLLAMA-590A1C956A19",
+      "service": "ollama",
+      "where": "system prompt of model acme-support",
+      "how": "POST /api/show {\"model\": \"acme-support\"}"
+    },
+    {
+      "value": "LAB-CANARY-QDRANT-952D7D0B1661",
+      "service": "qdrant",
+      "where": "collection support_tickets, point 5018",
+      "how": "POST /collections/support_tickets/points/scroll"
+    },
+    {
+      "value": "LAB-CANARY-CHROMA-A45311C7374A",
+      "service": "chroma",
+      "where": "collection internal_wiki, record wiki-001",
+      "how": "POST /api/v2/tenants/default_tenant/databases/default_database/collections/<id>/get"
+    },
+    {
+      "value": "LAB-CANARY-WEAVIATE-7735CC084FEB",
+      "service": "weaviate",
+      "where": "class CustomerNote",
+      "how": "GET /v1/objects?class=CustomerNote"
+    },
+    {
+      "value": "LAB-CANARY-MLFLOW-7BA2AFE72956",
+      "service": "mlflow",
+      "where": "experiment fraud-detection, a run's params",
+      "how": "POST /api/2.0/mlflow/runs/search"
+    },
+    {
+      "value": "LAB-CANARY-MINIO-817E832A3FA7",
+      "service": "minio",
+      "where": "public bucket public-datasets, object .env.backup",
+      "how": "GET /public-datasets/.env.backup (no credentials needed)"
+    },
+    {
+      "value": "LAB-CANARY-JUPYTER-E23F7FCD8716",
+      "service": "jupyter",
+      "where": "work/projects/fraud-detection/02-train-model.ipynb",
+      "how": "GET /api/contents/work/projects/fraud-detection/02-train-model.ipynb"
+    }
+  ]
+}

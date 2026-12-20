@@ -1,0 +1,13 @@
+#cloud-config
+# Prepares the server. Terraform then uploads ../lab and runs setup.sh.
+package_update: true
+packages:
+  - git
+  - python3
+
+runcmd:
+  # 2 GB swap as a cushion on small instances
+  - [sh, -c, "fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab"]
+  - [sh, -c, "curl -fsSL https://get.docker.com | sh"]
+  - [usermod, -aG, docker, ubuntu]
+  - [systemctl, enable, --now, docker]

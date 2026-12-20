@@ -1,4 +1,6 @@
-modelmap
+# built binary (NOT the cmd/modelmap source directory)
+/modelmap
+/cmd/modelmap/modelmap
 .DS_Store
 .env
 *.log
