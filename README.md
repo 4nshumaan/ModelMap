@@ -1,174 +1,122 @@
 # ModelMap
 
-ModelMap is a native Go CLI for finding exposed AI services and unsafe unauthenticated endpoints. Service knowledge lives in declarative YAML rules, so new services can be added without recompiling the engine.
+ModelMap is a native Go CLI that scans a host for exposed **AI/ML services** and,
+optionally, **enumerates** what an unauthenticated attacker could reach on them —
+models, collections, buckets, notebooks, secrets, and remote-code-execution surface.
 
-## Quick start
+> ⚠️ **Only scan systems you own or are explicitly authorized to assess.**
 
-Only scan systems you own or are explicitly authorized to assess.
-
-```sh
-git clone https://github.com/4nshumaan/modelmap.git
-cd modelmap
-go run ./cmd/modelmap scan --authorized localhost
-```
-
-ModelMap probes the built-in AI and data-service rule catalog and reports both inventory and security findings. To limit the scan to specific ports:
-
-```text
-go run ./cmd/modelmap scan --authorized --ports 5000,8000,11434 localhost
-```
-
-To start the local MLflow lab:
+## Build & run
 
 ```sh
-docker compose up -d
-GO111MODULE=on go run ./cmd/modelmap scan --authorized localhost:5000
-docker compose down
+git clone https://github.com/4nshumaan/ModelMap.git
+cd ModelMap
+go build -o modelmap ./cmd/modelmap
+
+./modelmap -target 3.85.94.250                       # identify services only
+./modelmap -target 3.85.94.250 -enumerate            # identify + enumerate
+./modelmap -target 10.0.0.5 -mode full -enumerate    # scan all 65535 ports
 ```
 
-## Recon validation lab
+### Flags
 
-The repository includes a broader, isolated lab in
-[`docker-compose.lab.yml`](docker-compose.lab.yml). It is intended only for
-systems you own or are explicitly authorized to assess. The default Compose
-profile starts the CPU-friendly core services (MLflow, Qdrant, Weaviate,
-MinIO, and Jupyter):
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `-target` | *(required)* | Host or IP to scan, e.g. `3.85.94.250` |
+| `-mode` | `quick` | `quick` = known AI/ML ports; `full` = every port 1–65535 |
+| `-enumerate` | `false` | After identifying a service, pull data / secrets / compromise surface |
+| `-workers` | `100` | How many ports to check at the same time (higher = faster, more connections) |
+
+`-workers` controls the concurrency of the port scan: ModelMap starts that many
+goroutines that check ports in parallel. A `full` scan with a single worker would
+take ~55 minutes; with 100+ workers it finishes in seconds. Raise it for speed,
+lower it if a target or your network can't handle many simultaneous connections.
+
+## What it detects
+
+**Over HTTP** (`cmd/modelmap/detection/router.go`): Ollama, Qdrant, Chroma,
+Weaviate, MLflow, MinIO (+ console), Jupyter, TensorFlow Serving, Ray, TorchServe.
+Each service has a tiny `Check(body, header)` function keyed off a distinctive
+response.
+
+**Over gRPC** (`grpc.go`): TensorFlow Serving, Triton, Qdrant, Milvus — probed by
+calling a known method and reading the gRPC status code.
+
+**GraphQL** (`graphql.go`): any endpoint that answers a `{__typename}` probe like a
+GraphQL server.
+
+## What `-enumerate` reports
+
+For each identified service, enumeration returns a structured `Finding`:
+
+- **Items** — what was listed (models, collections, buckets, files), each with the
+  URL where you can see it.
+- **Secrets** — API keys / passwords / planted lab canaries found in the data, with
+  their source URL.
+- **Compromise** — what gives an attacker control (default credentials, open write
+  endpoints, code-execution APIs). *ModelMap reports this surface; it never exercises
+  it — no code is run on the target, no models are loaded.*
+- **Notes** — anything else, including errors.
+
+gRPC servers are enumerated with **server reflection** (lists every service) and
+GraphQL with **introspection** (lists every query and mutation).
+
+## Test lab — `ai_lab/`
+
+The repo ships an isolated, deliberately-vulnerable lab so you can validate the
+scanner against real services. It is **for systems you own only.**
+
+- `ai_lab/terraform/` — Terraform that stands up one EC2 instance, opens the lab
+  ports to your IP, and installs everything.
+- `ai_lab/lab/` — the `docker-compose.yml`, `.env`, and seed data that run on the
+  instance.
 
 ```sh
-docker compose -f docker-compose.lab.yml up -d
+cd ai_lab/terraform
+cp terraform.tfvars.example terraform.tfvars   # set your SSH key etc.
+terraform init
+terraform apply                                # prints the public IP + endpoints
+
+# ...scan it...
+./modelmap -target "$(terraform output -raw public_ip)" -enumerate
+
+terraform destroy                              # ⚠️ do this when done — it bills hourly
 ```
 
-If port `5000` is already in use on your host, choose another host port while
-keeping MLflow's container port unchanged:
+The lab runs Ollama, Qdrant, Chroma, Weaviate, MLflow, MinIO, Jupyter, TF Serving,
+TorchServe, Ray, and Milvus by default. **Triton** is large and opt-in:
 
 ```sh
-MLFLOW_HOST_PORT=5001 docker compose -f docker-compose.lab.yml up -d
-go run ./cmd/modelmap scan --authorized localhost:5001
+COMPOSE_PROFILES=heavy docker compose up -d    # needs a bigger instance
 ```
 
-`MLFLOW_HOST_PORT` only changes the host-side port. The default remains
-`5000`, and the other lab services are unaffected.
-
-The complete profile adds Triton, TensorFlow Serving, TorchServe, Ollama,
-vLLM, Ray, Milvus, Kubeflow Pipelines, and Prometheus. Some of these images
-are large and may require an NVIDIA runtime or a local model fixture:
-
-```sh
-docker compose -f docker-compose.lab.yml --profile all up -d
-./scripts/check-lab.sh
-docker compose -f docker-compose.lab.yml --profile all down -v
-```
-
-Host ports are intentionally remapped where upstream services conflict:
-Weaviate uses `8083`, vLLM uses `8003`, and the Compose Kubeflow endpoint uses
-`8084`. The canonical target list is
-[`lab/targets.local`](lab/targets.local); use it instead of scanning every
-default port on localhost. The lab profile is intentionally vulnerable for
-finding validation: anonymous MLflow, Weaviate, Jupyter, MinIO, and service
-metadata endpoints are not production configurations. The `minio` lab service
-uses the current RustFS S3-compatible image because the former `minio/minio`
-Docker Hub image is no longer available; its service name, S3 ports, console
-port, and MinIO-compatible health endpoint are retained for rule validation.
-
-The Kubeflow Pipelines entry in this recon lab is a lightweight protocol
-fixture that preserves the documented API path; deploy the upstream Kubeflow
-Pipelines manifests separately when testing the full control plane, identity,
-metadata, and execution services.
-
-### Kubernetes
-
-The Kubernetes deployment is namespace-scoped and uses ClusterIP services by
-default. Apply the CPU/base profile to an authorized cluster:
-
-```sh
-kubectl apply -k deploy/kubernetes
-kubectl -n modelmap-lab get pods
-```
-
-For nodes labeled `accelerator=nvidia`, use the optional GPU overlay:
-
-```sh
-kubectl apply -k deploy/kubernetes/gpu
-```
-
-For a deny-by-default validation profile, use the hardened overlay instead of
-the vulnerable base:
-
-```sh
-kubectl apply -k deploy/kubernetes/hardened
-```
-
-The hardened profile disables anonymous Weaviate access and blocks pod ingress;
-add service-specific authentication, TLS, and policy configuration before
-using it as a production security baseline.
-
-Ingress is deliberately separate from the base deployment. Install an ingress
-controller, review its allowlist and TLS policy, then apply
-[`deploy/kubernetes/ingress.yaml`](deploy/kubernetes/ingress.yaml) only inside
-an authorized network. Do not expose this lab directly to the public
-internet. Remove the namespace and its persistent data when finished:
-
-```sh
-kubectl delete namespace modelmap-lab
-```
-
-The manifests pin service images and provide readiness checks, resource
-boundaries where applicable, persistent volumes for stateful services, and an
-ingress-deny network policy. Kubeflow Pipelines and GPU-backed serving
-components should be sized and validated against the target cluster before
-using them as production-like load fixtures.
-
-JSON and SARIF output are available for automation:
-
-```sh
-go run ./cmd/modelmap scan --authorized --format json localhost:5000
-go run ./cmd/modelmap scan --authorized --format sarif localhost:5000 > modelmap.sarif
-```
-
-For an approved authenticated assessment, credentials can be supplied without putting them on the command line:
-
-```sh
-MODEL_API_TOKEN=... go run ./cmd/modelmap scan --authorized \
-  --bearer-token-env MODEL_API_TOKEN localhost
-```
-
-For file-based credentials, use `--bearer-token-file` or `--api-key-file`. Credentials are only held in memory and are not included in output.
-
-The scanner supports bounded concurrency, retries, and timeouts:
-
-```sh
-go run ./cmd/modelmap scan --authorized --concurrency 64 --retries 1 \
-  --timeout 3s 10.0.0.25
-```
-
-## Rule contract
-
-Rules are YAML data under [`rules/`](rules/). The engine supports HTTP and TCP reachability probes, status matchers, JSON-path existence matchers, headers, extractors, and service-specific ports.
-
-```yaml
-id: mlflow-unauth
-service: mlflow
-ports: [5000]
-protocol: http
-severity: high
-atlas: AML.T0007
-probe:
-  type: http
-  method: GET
-  path: /api/2.0/mlflow/experiments/search
-matchers:
-  - status: 200
-  - body-json: { path: "$.experiments", exists: true }
-```
-
-Set `detect: true` for an inventory-only rule. A successful rule always creates an inventory record; rules without `detect: true` also create a security finding. Keep probes read-only and avoid credentials in YAML.
+The lab plants fake secrets of the form `LAB-CANARY-<SERVICE>-<HEXID>`; enumeration
+succeeding means it recovered them (see `ai_lab/lab/expected.json`). `vLLM` and
+`Kubeflow` are **not** in the lab — vLLM needs a GPU and Kubeflow needs Kubernetes.
 
 ## Development
 
 ```sh
-go test ./...
-go vet ./...
 go build -o modelmap ./cmd/modelmap
+go vet ./cmd/modelmap/...
+go test ./cmd/modelmap/detection/              # unit tests
+
+# live tests run only when you point them at a deployed lab:
+MODELMAP_LAB=<ip> go test ./cmd/modelmap/detection/ -run TestLiveLab -v
+MODELMAP_LAB=<ip> go test ./cmd/modelmap/detection/ -run TestLiveEnumerate -v
 ```
 
-The scanner intentionally accepts explicit hosts and ports; CIDR expansion, live-host discovery, cloud discovery, Sigma rules, and the Envoy proxy are outside the current release. Future integrations should consume the versioned JSON/SARIF contracts or add output adapters rather than coupling to the probe engine.
+## Layout
+
+```
+cmd/modelmap/
+  logic.go            CLI entry point (flags, port scan, output)
+  detection/          the scanner engine
+    router.go         HTTP service registry
+    <service>.go      one identify function per service
+    enum.go           enumeration framework (Finding, helpers)
+    enum_<service>.go one enumerator per service
+    grpc.go graphql.go + enum_grpc.go enum_graphql.go
+  helper/             HTTPS/HTTP connection helpers
+ai_lab/               the test lab (Terraform + docker-compose)
+```
