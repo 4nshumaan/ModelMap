@@ -28,7 +28,7 @@ import (
 //     workers write to that slice at once, a mutex (mu) lets only one write
 //     at a time so the slice doesn't get corrupted.
 //   - A WaitGroup (wg) lets us wait until every worker has finished.
-func check_if_tcp_is_allowd(addr string, workers int, ports ...int) []int {
+func check_if_tcp_is_allowd(addr string, workers int, timeout time.Duration, ports ...int) []int {
 	// If no ports were given, check every port from 1 to 65535.
 	if len(ports) == 0 {
 		for port := 1; port <= 65535; port++ {
@@ -50,7 +50,7 @@ func check_if_tcp_is_allowd(addr string, workers int, ports ...int) []int {
 			// Keep taking ports off the belt until it is empty and closed.
 			for port := range jobs {
 				fullAddr := net.JoinHostPort(addr, strconv.Itoa(port))
-				conn, err := net.DialTimeout("tcp", fullAddr, 50*time.Millisecond)
+				conn, err := net.DialTimeout("tcp", fullAddr, timeout)
 				if err != nil {
 					continue // port is closed or filtered
 				}
@@ -187,16 +187,16 @@ var netDialer = net.Dialer{
 	Timeout: 5 * time.Second,
 }
 
-func getPorts(mode string, addr string, workers int) []int {
+func getPorts(mode string, addr string, workers int, timeout time.Duration) []int {
 	switch mode {
 
 	case "quick":
 		var port_list = []int{80, 443, 5000, 6333, 6334, 8000, 8001, 8002, 8003, 8080, 8081, 8082, 8180, 8265, 8500, 8501, 8888, 9000, 9001, 9091, 11434, 19530}
-		return check_if_tcp_is_allowd(addr, workers, port_list...)
+		return check_if_tcp_is_allowd(addr, workers, timeout, port_list...)
 
 	case "full":
 		// No port list given -> check_if_tcp_is_allowd scans 1-65535.
-		return check_if_tcp_is_allowd(addr, workers)
+		return check_if_tcp_is_allowd(addr, workers, timeout)
 
 	default:
 		fmt.Printf("Unsupported mode: %s\n use quick or full", mode)
@@ -213,7 +213,7 @@ func printUsage() {
 	fmt.Fprintln(out, "Only scan systems you own or are explicitly authorized to assess.")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Usage:")
-	fmt.Fprintln(out, "  modelmap -target <host> [-mode quick|full] [-enumerate] [-workers N]")
+	fmt.Fprintln(out, "  modelmap -target <host> [-mode quick|full] [-enumerate] [-workers N] [-timeout D]")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Flags:")
 	flag.PrintDefaults()
@@ -251,6 +251,10 @@ func main() {
 		"How many ports to check at the same time. Higher is faster but opens\n"+
 			"\tmore simultaneous connections; lower is gentler on the target and\n"+
 			"\tyour network. Minimum 1.")
+	timeout := flag.Duration("timeout", time.Second,
+		"How long to wait for each port to answer before calling it closed.\n"+
+			"\tRaise it for slow or remote hosts (a value too small makes open\n"+
+			"\tports look closed under load). Examples: 500ms, 1s, 2s.")
 	flag.Parse()
 
 	if *target == "" {
@@ -265,7 +269,7 @@ func main() {
 		*workers = 1
 	}
 
-	openPorts := getPorts(*mode, *target, *workers)
+	openPorts := getPorts(*mode, *target, *workers, *timeout)
 	if len(openPorts) == 0 {
 		fmt.Println("No open ports found (or unknown -mode; use quick or full).")
 		return
